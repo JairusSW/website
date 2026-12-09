@@ -35,14 +35,46 @@ function panelColor(panel: HTMLElement, name: "bg" | "fg"): string {
   return panel.dataset[name] || (name === "bg" ? "#efe8da" : "#1f2d3a");
 }
 
+interface Geometry {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  originX: number;
+  originY: number;
+  size: number;
+}
+
+// The spiral lives in a golden rectangle (landscape: 1 : φ, portrait: φ : 1).
+// Fit that rectangle inside the window on whichever side runs out first and
+// center it, so wide (16:9, ultrawide) and squarish (4:3, tablet) screens never
+// crop the bottom of a panel.
+function geometry(): Geometry {
+  const viewWidth = window.innerWidth;
+  const viewHeight = window.innerHeight;
+  const portrait = viewWidth < 960 && viewHeight > viewWidth;
+  const heightRatio = portrait ? 1 / PHI : PHI;
+  const width = Math.min(viewWidth, viewHeight / heightRatio);
+  const height = width * heightRatio;
+  return {
+    left: (viewWidth - width) / 2,
+    top: (viewHeight - height) / 2,
+    width,
+    height,
+    originX: portrait ? width * (1 - AXIS) : width * AXIS,
+    originY: portrait ? (width / PHI) * AXIS : width * PHI * AXIS,
+    size: portrait ? width : width * PHI,
+  };
+}
+
 function buildSpiral(): void {
   if (!spiral || listMode) return;
-  const portrait = window.innerWidth < 960 && window.innerHeight > window.innerWidth;
-  const originX = portrait ? window.innerWidth * (1 - AXIS) : window.innerWidth * AXIS;
-  const originY = portrait ? (window.innerWidth / PHI) * AXIS : window.innerWidth * PHI * AXIS;
-  const size = portrait ? window.innerWidth : window.innerWidth * PHI;
+  const { left, top, width, height, originX, originY, size } = geometry();
   const origin = `${Math.floor(originX)}px ${Math.floor(originY)}px`;
 
+  // Panel type is sized in units of the spiral's width (see --u in index.css).
+  document.documentElement.style.setProperty("--u", `${width / 100}px`);
+  Object.assign(spiral.style, { inset: "auto", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
   spiral.style.transformOrigin = origin;
   panels.forEach((panel, index) => {
     panel.style.width = `${size}px`;
@@ -69,9 +101,9 @@ function drawGuide(): void {
   context.clearRect(0, 0, width, height);
   context.beginPath();
 
-  const portrait = width < 960 && height > width;
-  const centerX = portrait ? width * (1 - AXIS) : width * AXIS;
-  const centerY = portrait ? (width / PHI) * AXIS : width * PHI * AXIS;
+  const fit = geometry();
+  const centerX = fit.left + fit.originX;
+  const centerY = fit.top + fit.originY;
   const maxRadius = Math.max(width, height) * 1.15;
   for (let step = 0; step <= 260; step += 1) {
     const angle = -Math.PI * .2 + step * .055;
@@ -173,6 +205,12 @@ function setListMode(enabled: boolean): void {
     panel.style.display = "block";
     panel.setAttribute("aria-hidden", "false");
   });
+  if (enabled) {
+    // The list is a normal full-width page: drop the fitted spiral frame.
+    spiral?.style.removeProperty("inset");
+    ["left", "top", "width", "height"].forEach((property) => spiral?.style.removeProperty(property));
+    document.documentElement.style.removeProperty("--u");
+  }
   if (!enabled) buildSpiral();
 }
 
