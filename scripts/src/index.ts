@@ -1,38 +1,62 @@
 const PHI = 0.618033;
 const AXIS = 0.7237;
+const SMOOTH_SPEED = 10.5;
+const LOOKAHEAD = 5;
+
 const panels = Array.from(document.querySelectorAll<HTMLElement>(".panel"));
 const spiral = document.querySelector<HTMLElement>("#spiral");
-const canvas = document.querySelector<HTMLCanvasElement>("#arcCanvas");
+const arcSvg = document.querySelector<SVGSVGElement>("#arcCanvas");
+const arcPath = document.querySelector<SVGPathElement>("#arcPath");
 const currentNode = document.querySelector<HTMLElement>("#current");
 const totalNode = document.querySelector<HTMLElement>("#total");
 const labelNode = document.querySelector<HTMLElement>("#label");
 const dotsNode = document.querySelector<HTMLElement>("#dots");
 const edgeGreeting = document.querySelector<HTMLElement>("#edgeGreeting");
-const detail = document.querySelector<HTMLElement>("#detail");
-const detailEyebrow = document.querySelector<HTMLElement>("#detailEyebrow");
-const detailTitle = document.querySelector<HTMLElement>("#detailTitle");
-const detailDescription = document.querySelector<HTMLElement>("#detailDescription");
-const detailLinks = document.querySelector<HTMLElement>("#detailLinks");
-const detailGrid = document.querySelector<HTMLElement>("#detailGrid");
-const detailClose = document.querySelector<HTMLButtonElement>(".detail__close");
+const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-mode]"));
+const modeTexts = Array.from(document.querySelectorAll<HTMLElement>("[data-mode-text]"));
+const bootNode = document.querySelector<HTMLElement>(".boot");
+
+interface PanelMeta {
+  bg: string;
+  fg: string;
+  label: string;
+}
+
+const panelMeta: PanelMeta[] = panels.map((panel) => ({
+  bg: panel.dataset.bg || "#efe8da",
+  fg: panel.dataset.fg || "#1f2d3a",
+  label: panel.dataset.label || "Section",
+}));
+
+let dotButtons: HTMLButtonElement[] = [];
 
 let rotation = 90;
-let currentSection = 0;
-let animationFrame = 0;
+let currentSection = -1;
+let baseSection = 0;
+let lastRawSection = Number.NaN;
+let lastSpiraling: boolean | null = null;
+let lastPointerNone: boolean | null = null;
+let viewportWidth = window.innerWidth;
+let viewportHeight = window.innerHeight;
+
+let animTarget: number | null = null;
+let animFocus = false;
+let animLastTime = 0;
+let rafId = 0;
 let snapTimer = 0;
 let resizeTimer = 0;
 let listMode = false;
-let detailOpen = false;
 let touchX = 0;
 let touchY = 0;
 let touchVelocity = 0;
 
 function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.max(minimum, Math.min(maximum, value));
+  return value < minimum ? minimum : value > maximum ? maximum : value;
 }
 
-function panelColor(panel: HTMLElement, name: "bg" | "fg"): string {
-  return panel.dataset[name] || (name === "bg" ? "#efe8da" : "#1f2d3a");
+function sectionFromRotation(): number {
+  return Math.floor((rotation - 30) / -90);
 }
 
 interface Geometry {
@@ -45,10 +69,6 @@ interface Geometry {
   size: number;
 }
 
-// The spiral lives in a golden rectangle (landscape: 1 : φ, portrait: φ : 1).
-// Fit that rectangle inside the window on whichever side runs out first and
-// center it, so wide (16:9, ultrawide) and squarish (4:3, tablet) screens never
-// crop the bottom of a panel.
 function geometry(): Geometry {
   const viewWidth = window.innerWidth;
   const viewHeight = window.innerHeight;
@@ -67,117 +87,178 @@ function geometry(): Geometry {
   };
 }
 
-function buildSpiral(): void {
-  if (!spiral || listMode) return;
-  const { left, top, width, height, originX, originY, size } = geometry();
-  const origin = `${Math.floor(originX)}px ${Math.floor(originY)}px`;
-
-  // Panel type is sized in units of the spiral's width (see --u in index.css).
-  document.documentElement.style.setProperty("--u", `${width / 100}px`);
-  Object.assign(spiral.style, { inset: "auto", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-  spiral.style.transformOrigin = origin;
-  panels.forEach((panel, index) => {
-    panel.style.width = `${size}px`;
-    panel.style.height = `${size}px`;
-    panel.style.transformOrigin = origin;
-    panel.style.transform = `rotate(${90 * index}deg) scale(${Math.pow(PHI, index)}) translate3d(0,0,0)`;
-    panel.style.setProperty("--panel-bg", panelColor(panel, "bg"));
-    panel.style.setProperty("--panel-fg", panelColor(panel, "fg"));
-  });
-  drawGuide();
-  updateSpiral();
-}
-
 function drawGuide(): void {
-  if (!canvas || listMode) return;
-  const ratio = window.devicePixelRatio || 1;
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  const context = canvas.getContext("2d");
-  if (!context) return;
-  context.scale(ratio, ratio);
-  context.clearRect(0, 0, width, height);
-  context.beginPath();
+  if (!arcSvg || !arcPath || listMode) return;
+  const width = viewportWidth;
+  const height = viewportHeight;
+  arcSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
 
   const fit = geometry();
   const centerX = fit.left + fit.originX;
   const centerY = fit.top + fit.originY;
   const maxRadius = Math.max(width, height) * 1.15;
+
+  const parts: string[] = new Array(261);
   for (let step = 0; step <= 260; step += 1) {
-    const angle = -Math.PI * .2 + step * .055;
-    const radius = maxRadius * Math.exp(-.19 * angle);
-    const x = centerX + Math.cos(angle) * radius;
-    const y = centerY + Math.sin(angle) * radius;
-    if (step === 0) context.moveTo(x, y); else context.lineTo(x, y);
+    const angle = -Math.PI * 0.2 + step * 0.055;
+    const radius = maxRadius * Math.exp(-0.19 * angle);
+    const x = (centerX + Math.cos(angle) * radius).toFixed(1);
+    const y = (centerY + Math.sin(angle) * radius).toFixed(1);
+    parts[step] = step === 0 ? `M${x} ${y}` : `L${x} ${y}`;
   }
-  const active = panels[clamp(currentSection, 0, panels.length - 1)];
-  context.strokeStyle = panelColor(active, "fg");
-  context.lineWidth = 1.25;
-  context.stroke();
+  arcPath.setAttribute("d", parts.join(""));
 }
 
-function sectionFromRotation(): number {
-  return Math.floor((rotation - 30) / -90);
+function rebasePanels(center: number): void {
+  baseSection = center;
+  const minVisible = Math.max(0, center - 1);
+  const maxVisible = Math.min(panels.length - 1, center + LOOKAHEAD);
+
+  for (let i = 0; i < panels.length; i += 1) {
+    const panel = panels[i];
+    if (i < minVisible || i > maxVisible) {
+      panel.style.visibility = "hidden";
+      panel.style.transform = "scale(0)";
+    } else {
+      const rel = i - center;
+      panel.style.visibility = "visible";
+      panel.style.transform = `rotate(${90 * rel}deg) scale(${Math.pow(PHI, rel).toFixed(6)})`;
+    }
+    panel.setAttribute("aria-hidden", i === center ? "false" : "true");
+  }
 }
 
-function updateSpiral(): void {
-  if (!spiral || listMode) return;
-  const scale = Math.pow(PHI, rotation / 90);
-  spiral.style.transform = `rotate(${rotation}deg) scale(${scale})`;
-  const rawSection = sectionFromRotation();
+function applySectionState(rawSection: number): void {
   const nextSection = clamp(rawSection, 0, panels.length - 1);
   const sectionChanged = nextSection !== currentSection;
-  currentSection = nextSection;
-
-  const active = panels[currentSection];
-  const background = panelColor(active, "bg");
-  const foreground = panelColor(active, "fg");
-  document.documentElement.style.setProperty("--active-bg", background);
-  document.documentElement.style.setProperty("--active-fg", foreground);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", background);
-
-  panels.forEach((panel, index) => {
-    panel.classList.toggle("is-active", index === currentSection && rawSection >= 0 && rawSection < panels.length);
-    panel.style.display = index < currentSection - 1 ? "none" : "block";
-    panel.setAttribute("aria-hidden", index === currentSection ? "false" : "true");
-  });
-
-  if (currentNode) currentNode.textContent = rawSection < 0 || rawSection >= panels.length ? "LOST" : String(currentSection + 1);
-  if (labelNode) labelNode.textContent = active.dataset.label || "Section";
-  document.querySelectorAll<HTMLElement>(".progress__dots button").forEach((dot, index) => dot.classList.toggle("is-active", index === currentSection));
-
   const spiraling = rawSection < 0 || rawSection >= panels.length;
-  document.body.classList.toggle("is-spiraling", spiraling);
+  const pointerNone = rawSection >= panels.length;
+
+  if (sectionChanged) {
+    const prevSection = currentSection;
+    currentSection = nextSection;
+
+    const meta = panelMeta[currentSection];
+    document.documentElement.style.setProperty("--active-bg", meta.bg);
+    document.documentElement.style.setProperty("--active-fg", meta.fg);
+    if (themeColorMeta) themeColorMeta.content = meta.bg;
+    if (labelNode) labelNode.textContent = meta.label;
+    document.title = `${meta.label} — Jairus Tanaka`;
+
+    if (prevSection >= 0 && prevSection < dotButtons.length) {
+      dotButtons[prevSection].classList.remove("is-active");
+    }
+    if (dotButtons[currentSection]) {
+      dotButtons[currentSection].classList.add("is-active");
+    }
+
+    rebasePanels(currentSection);
+  }
+
+  for (let i = 0; i < panels.length; i += 1) {
+    const isActive = i === currentSection && !spiraling;
+    panels[i].classList.toggle("is-active", isActive);
+  }
+
+  if (currentNode) {
+    currentNode.textContent = spiraling ? "LOST" : String(currentSection + 1);
+  }
+
+  if (spiraling !== lastSpiraling) {
+    lastSpiraling = spiraling;
+    document.body.classList.toggle("is-spiraling", spiraling);
+  }
+
   if (edgeGreeting) {
     edgeGreeting.textContent = rawSection < 0 ? "Hello." : "Goodbye.";
-    edgeGreeting.classList.toggle("has-solid-shadow", rawSection >= panels.length);
+    edgeGreeting.classList.toggle("has-solid-shadow", pointerNone);
   }
-  spiral.style.pointerEvents = rawSection >= panels.length ? "none" : "auto";
-  if (sectionChanged) {
-    document.title = `${active.dataset.label || "Portfolio"} — Jairus Tanaka`;
-    drawGuide();
+
+  if (spiral && pointerNone !== lastPointerNone) {
+    lastPointerNone = pointerNone;
+    spiral.style.pointerEvents = pointerNone ? "none" : "auto";
   }
 }
 
-function animateTo(target: number, focus = false): void {
-  window.cancelAnimationFrame(animationFrame);
-  const tick = (): void => {
-    const distance = target - rotation;
-    if (Math.abs(distance) <= .08) {
-      rotation = target;
-      updateSpiral();
-      if (focus && target <= 0 && target >= (panels.length - 1) * -90) {
-        panels[clamp(Math.round(target / -90), 0, panels.length - 1)].focus({ preventScroll: true });
+function renderSpiral(): void {
+  if (!spiral || listMode) return;
+
+  const rawSection = sectionFromRotation();
+  if (rawSection !== lastRawSection) {
+    lastRawSection = rawSection;
+    applySectionState(rawSection);
+  }
+
+  const localRot = rotation + baseSection * 90;
+  const localScale = Math.pow(PHI, localRot / 90);
+  spiral.style.transform = `rotate(${localRot.toFixed(3)}deg) scale(${localScale.toFixed(6)}) translateZ(0)`;
+}
+
+function frame(now: number): void {
+  rafId = 0;
+  if (animTarget !== null) {
+    const dt = animLastTime ? Math.min((now - animLastTime) / 1000, 0.05) : 1 / 60;
+    animLastTime = now;
+    const distance = animTarget - rotation;
+    if (Math.abs(distance) <= 0.08) {
+      const finalTarget = animTarget;
+      const shouldFocus = animFocus;
+      rotation = finalTarget;
+      animTarget = null;
+      animFocus = false;
+      renderSpiral();
+      if (shouldFocus && finalTarget <= 0 && finalTarget >= (panels.length - 1) * -90) {
+        panels[clamp(Math.round(finalTarget / -90), 0, panels.length - 1)].focus({ preventScroll: true });
       }
       return;
     }
-    rotation += distance * .16;
-    updateSpiral();
-    animationFrame = window.requestAnimationFrame(tick);
-  };
-  tick();
+    const factor = 1 - Math.exp(-SMOOTH_SPEED * dt);
+    rotation += distance * factor;
+    renderSpiral();
+    rafId = window.requestAnimationFrame(frame);
+    return;
+  }
+
+  renderSpiral();
+}
+
+function scheduleRender(): void {
+  if (!rafId) {
+    rafId = window.requestAnimationFrame(frame);
+  }
+}
+
+function buildSpiral(): void {
+  if (!spiral || listMode) return;
+  viewportWidth = window.innerWidth;
+  viewportHeight = window.innerHeight;
+  const { left, top, width, height, originX, originY, size } = geometry();
+  const origin = `${Math.floor(originX)}px ${Math.floor(originY)}px`;
+
+  document.documentElement.style.setProperty("--u", `${width / 100}px`);
+  Object.assign(spiral.style, { inset: "auto", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  spiral.style.transformOrigin = origin;
+  for (let i = 0; i < panels.length; i += 1) {
+    const panel = panels[i];
+    const meta = panelMeta[i];
+    panel.style.width = `${size}px`;
+    panel.style.height = `${size}px`;
+    panel.style.transformOrigin = origin;
+    panel.style.setProperty("--panel-bg", meta.bg);
+    panel.style.setProperty("--panel-fg", meta.fg);
+  }
+
+  lastRawSection = Number.NaN;
+  currentSection = -1;
+  drawGuide();
+  renderSpiral();
+}
+
+function animateTo(target: number, focus = false): void {
+  animTarget = target;
+  animFocus = focus;
+  animLastTime = 0;
+  scheduleRender();
 }
 
 function goTo(index: number, focus = false, allowEdge = false): void {
@@ -198,15 +279,24 @@ function scheduleSnap(): void {
 
 function setListMode(enabled: boolean): void {
   listMode = enabled;
+  animTarget = null;
+  if (rafId) {
+    window.cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
   document.body.classList.toggle("list-mode", enabled);
-  document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((button) => button.setAttribute("aria-pressed", String(enabled)));
-  document.querySelectorAll<HTMLElement>("[data-mode-text]").forEach((node) => { node.textContent = enabled ? "Less" : "More"; });
-  panels.forEach((panel) => {
-    panel.style.display = "block";
+  for (let i = 0; i < modeButtons.length; i += 1) {
+    modeButtons[i].setAttribute("aria-pressed", String(enabled));
+  }
+  for (let i = 0; i < modeTexts.length; i += 1) {
+    modeTexts[i].textContent = enabled ? "Less" : "More";
+  }
+  for (let i = 0; i < panels.length; i += 1) {
+    const panel = panels[i];
+    panel.style.visibility = "visible";
     panel.setAttribute("aria-hidden", "false");
-  });
+  }
   if (enabled) {
-    // The list is a normal full-width page: drop the fitted spiral frame.
     spiral?.style.removeProperty("inset");
     ["left", "top", "width", "height"].forEach((property) => spiral?.style.removeProperty(property));
     document.documentElement.style.removeProperty("--u");
@@ -214,87 +304,58 @@ function setListMode(enabled: boolean): void {
   if (!enabled) buildSpiral();
 }
 
-function openDetail(panel: HTMLElement): void {
-  if (!detail || !detailTitle || !detailDescription || !detailLinks || !detailGrid) return;
-  detailOpen = true;
-  const projectType = panel.querySelector<HTMLElement>(".panel__meta span")?.textContent?.trim();
-  if (detailEyebrow) detailEyebrow.textContent = projectType || "Project";
-  detailTitle.textContent = panel.dataset.label || "Project";
-  detailDescription.textContent = panel.dataset.summary || panel.querySelector<HTMLElement>(".panel__description")?.textContent?.trim() || "";
-  detailLinks.innerHTML = panel.querySelector<HTMLElement>(".links")?.innerHTML || "";
-  detailGrid.innerHTML = "";
-  const fallbackHighlights = (panel.dataset.tags || "Build|Measure|Refine|Ship").split("|").map((tag) => `${tag}::A defining part of the project.`);
-  (panel.dataset.highlights?.split("|") || fallbackHighlights).slice(0, 4).forEach((highlight, index) => {
-    const [title, description = ""] = highlight.split("::");
-    const tile = document.createElement("div");
-    tile.className = "detail__tile";
-    const number = document.createElement("span");
-    number.className = "detail__index";
-    number.textContent = index < 9 ? `0${index + 1}` : String(index + 1);
-    const copy = document.createElement("div");
-    const heading = document.createElement("h3");
-    const body = document.createElement("p");
-    heading.textContent = title;
-    body.textContent = description;
-    copy.append(heading, body);
-    tile.append(number, copy);
-    detailGrid.appendChild(tile);
-  });
-  detail.hidden = false;
-  document.body.classList.add("is-detail");
-  window.requestAnimationFrame(() => detail.classList.add("is-open"));
-  detailClose?.focus();
-}
-
-function closeDetail(): void {
-  if (!detail) return;
-  detailOpen = false;
-  detail.classList.remove("is-open");
-  detail.hidden = true;
-  document.body.classList.remove("is-detail");
-  panels[currentSection].focus({ preventScroll: true });
-}
-
 function makeDots(): void {
   if (!dotsNode) return;
   dotsNode.innerHTML = "";
-  panels.forEach((panel, index) => {
+  const fragment = document.createDocumentFragment();
+  dotButtons = panels.map((panel, index) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = index === 0 ? "is-active" : "";
-    button.setAttribute("aria-label", `Go to ${panel.dataset.label || `section ${index + 1}`}`);
+    button.setAttribute("aria-label", `Go to ${panelMeta[index].label}`);
     button.addEventListener("click", () => goTo(index, true));
-    dotsNode.appendChild(button);
+    fragment.appendChild(button);
+    return button;
   });
+  dotsNode.appendChild(fragment);
 }
 
 if (totalNode) totalNode.textContent = String(panels.length);
 makeDots();
 buildSpiral();
-window.setTimeout(() => document.body.classList.add("is-ready"), 850);
+
+const dismissBoot = (): void => {
+  document.body.classList.add("is-ready");
+  if (bootNode) {
+    const hideBoot = (): void => { bootNode.style.display = "none"; };
+    bootNode.addEventListener("transitionend", hideBoot, { once: true });
+    window.setTimeout(hideBoot, 650);
+  }
+};
+window.setTimeout(dismissBoot, 260);
 
 window.addEventListener("wheel", (event) => {
-  if (listMode || detailOpen) return;
+  if (listMode) return;
   event.preventDefault();
-  window.cancelAnimationFrame(animationFrame);
+  animTarget = null;
   rotation -= clamp(event.deltaY / 6, -10, 10);
   rotation = clamp(rotation, -90 * (panels.length + 2), 180);
-  updateSpiral();
+  scheduleRender();
   scheduleSnap();
 }, { passive: false });
 
 window.addEventListener("touchstart", (event) => {
-  if (listMode || detailOpen) return;
+  if (listMode) return;
   const touch = event.touches[0];
   if (!touch) return;
   touchX = touch.clientX;
   touchY = touch.clientY;
   touchVelocity = 0;
-  window.cancelAnimationFrame(animationFrame);
+  animTarget = null;
 }, { passive: true });
 
 window.addEventListener("touchmove", (event) => {
-  if (listMode || detailOpen) return;
+  if (listMode) return;
   const touch = event.touches[0];
   if (!touch) return;
   event.preventDefault();
@@ -304,26 +365,22 @@ window.addEventListener("touchmove", (event) => {
   rotation = clamp(rotation, -90 * (panels.length + 2), 180);
   touchX = touch.clientX;
   touchY = touch.clientY;
-  updateSpiral();
+  scheduleRender();
 }, { passive: false });
 
 window.addEventListener("touchend", () => {
-  if (listMode || detailOpen) return;
+  if (listMode) return;
   const section = sectionFromRotation();
   const target = touchVelocity > 8 ? section + 1 : touchVelocity < -8 ? section - 1 : section;
   goTo(target, false, true);
 }, { passive: true });
 
 window.addEventListener("keydown", (event) => {
-  if (detailOpen) {
-    if (event.key === "Escape") closeDetail();
-    return;
-  }
   if (listMode) return;
-  if (["ArrowRight", "ArrowDown", "PageDown", " "].indexOf(event.key) !== -1) {
+  if (event.key === "ArrowRight" || event.key === "ArrowDown" || event.key === "PageDown" || event.key === " ") {
     event.preventDefault();
     goTo(sectionFromRotation() + 1, true, true);
-  } else if (["ArrowLeft", "ArrowUp", "PageUp"].indexOf(event.key) !== -1) {
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp" || event.key === "PageUp") {
     event.preventDefault();
     goTo(sectionFromRotation() - 1, true, true);
   } else if (event.key === "Home") {
@@ -337,23 +394,16 @@ window.addEventListener("keydown", (event) => {
 
 document.querySelectorAll<HTMLElement>("[data-next]").forEach((button) => button.addEventListener("click", (event) => { event.stopPropagation(); goTo(sectionFromRotation() + 1, true, true); }));
 document.querySelectorAll<HTMLElement>("[data-prev]").forEach((button) => button.addEventListener("click", (event) => { event.stopPropagation(); goTo(sectionFromRotation() - 1, true, true); }));
-document.querySelectorAll<HTMLElement>("[data-mode]").forEach((button) => button.addEventListener("click", (event) => { event.stopPropagation(); setListMode(!listMode); }));
-document.querySelectorAll<HTMLElement>("[data-view]").forEach((button) => button.addEventListener("click", (event) => { event.stopPropagation(); const panel = button.closest<HTMLElement>(".panel"); if (panel?.classList.contains("is-active")) openDetail(panel); }));
+modeButtons.forEach((button) => button.addEventListener("click", (event) => { event.stopPropagation(); setListMode(!listMode); }));
 
 panels.forEach((panel, index) => panel.addEventListener("click", (event) => {
   if (listMode || (event.target as HTMLElement).closest("a, button")) return;
   goTo(index, true);
 }));
 
-detailClose?.addEventListener("click", closeDetail);
-detail?.addEventListener("click", (event) => { if (event.target === detail) closeDetail(); });
-canvas?.addEventListener("click", () => { if (document.body.classList.contains("is-spiraling")) goTo(0, true); });
-window.addEventListener("mousemove", (event) => {
-  if (!detailOpen || !detailClose || window.innerWidth < 960) return;
-  detailClose.style.transform = `translate3d(${event.clientX - window.innerWidth + 32}px, ${event.clientY - 32}px, 0)`;
-});
+arcSvg?.addEventListener("click", () => { if (document.body.classList.contains("is-spiraling")) goTo(0, true); });
 
 window.addEventListener("resize", () => {
   window.clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(buildSpiral, 100);
-});
+}, { passive: true });
