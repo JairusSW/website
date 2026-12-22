@@ -9,7 +9,7 @@
   --active-fg: var(--ink);
   --u: 1vw;
   --pad: clamp(1.15rem, calc(3.2 * var(--u)), 3.8rem);
-  --px-display: "Pixelify Sans", system-ui, sans-serif;
+  --px-display: "Jersey 15", system-ui, sans-serif;
   --px-ui: "JetBrains Mono", ui-monospace, monospace;
   --px-body: "JetBrains Mono", ui-monospace, monospace;
 }
@@ -62,7 +62,7 @@ button { border: 0; }
 .panel:focus-visible { outline: 4px solid var(--accent); outline-offset: -8px; }
 .panel__inner { position: relative; width: 100%; height: 100%; padding: var(--pad); }
 
-.brand { position: absolute; top: var(--pad); left: var(--pad); font-family: var(--px-display); font-size: clamp(2.4rem, calc(5.5 * var(--u)), 5.4rem); font-weight: 700; letter-spacing: -.04em; line-height: 1; }
+.brand { position: absolute; top: var(--pad); left: var(--pad); font-family: var(--px-display); font-size: clamp(3rem, calc(6.8 * var(--u)), 6.6rem); font-weight: 400; letter-spacing: -.01em; line-height: .9; }
 .warning { position: absolute; top: var(--pad); right: var(--pad); width: 34%; margin: 0; font-family: var(--px-ui); font-size: clamp(.62rem, calc(.78 * var(--u)), .82rem); line-height: 1.5; }
 .warning strong, .accent { color: var(--accent); }
 .warning button { padding: 0; background: none; color: inherit; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
@@ -72,7 +72,7 @@ button { border: 0; }
 .intro__copy .intro__links a { color: inherit; }
 .intro__copy .intro__links a:hover { color: var(--ink); }
 
-.title { margin: 0; font-family: var(--px-display); font-size: clamp(2.6rem, calc(6.2 * var(--u)), 6.6rem); font-weight: 700; line-height: .9; letter-spacing: -.03em; }
+.title { margin: 0; font-family: var(--px-display); font-size: clamp(3.2rem, calc(7.8 * var(--u)), 8.4rem); font-weight: 400; line-height: .84; letter-spacing: -.01em; }
 .title span { display: block; }
 .title--single { white-space: nowrap; }
 .title--single span { display: inline; }
@@ -127,7 +127,7 @@ button { border: 0; }
 .edge-message { position: fixed; left: 6vw; bottom: 5vw; z-index: 50; display: flex; flex-direction: column; color: currentColor; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .3s; }
 .is-spiraling .edge-message { opacity: 1; visibility: visible; }
 .is-spiraling .edge-message a { pointer-events: auto; }
-.edge-message p { margin: 0 0 1rem; font-family: var(--px-display); font-size: clamp(4.5rem, 13vw, 13rem); font-weight: 700; line-height: .85; letter-spacing: -.04em; }
+.edge-message p { margin: 0 0 1rem; font-family: var(--px-display); font-size: clamp(5.5rem, 15.5vw, 15.5rem); font-weight: 400; line-height: .82; letter-spacing: -.01em; }
 .edge-message p.has-solid-shadow { text-shadow: .06em .07em 0 #fff; }
 .edge-links { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; font-family: var(--px-ui); font-size: .82rem; font-weight: 600; text-transform: uppercase; }
 .edge-details { display: none; order: -1; grid-template-columns: repeat(3, auto); justify-content: start; gap: 1.2rem 3rem; margin: 0 0 3rem; color: #fff; }
